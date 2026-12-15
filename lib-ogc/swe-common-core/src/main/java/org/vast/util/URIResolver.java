@@ -22,6 +22,8 @@ package org.vast.util;
 
 import java.io.*;
 import java.net.*;
+import java.util.Locale;
+import java.util.Set;
 
 
 /**
@@ -36,6 +38,14 @@ import java.net.*;
  * */
 public class URIResolver
 {
+    public static final String ALLOW_REMOTE_URI_PROP = "org.vast.util.allowRemoteUriResolution";
+    private static final Set<String> ALLOWED_LOCAL_SCHEMES = Set.of(
+        "file", "jar", "jrt", "bundle", "bundleresource", "resource"
+    );
+    private static final Set<String> ALLOWED_JAR_INNER_SCHEMES = Set.of(
+        "file", "jrt", "bundle", "bundleresource", "resource"
+    );
+
     URI uri, baseUri, resolvedUri;
     URL url;
     
@@ -63,7 +73,62 @@ public class URIResolver
     public InputStream openStream() throws IOException
     {
         resolveToUrl();
+        if (!Boolean.getBoolean(ALLOW_REMOTE_URI_PROP))
+        {
+            validateLocalUrl(url);
+        }
         return url.openStream();
+    }
+
+    private static void validateLocalUrl(URL targetUrl) throws IOException
+    {
+        String scheme = targetUrl.getProtocol() != null ? targetUrl.getProtocol().toLowerCase(Locale.ROOT) : "";
+        if (!ALLOWED_LOCAL_SCHEMES.contains(scheme))
+        {
+            throw new IOException("Blocked URI stream scheme '" + scheme
+                + "' (enable " + ALLOW_REMOTE_URI_PROP + "=true only when remote resolution is explicitly required)");
+        }
+        if ("jar".equals(scheme))
+        {
+            String spec = targetUrl.getFile();
+            int sep = spec != null ? spec.indexOf("!/") : -1;
+            if (sep <= 0)
+            {
+                throw new IOException("Blocked malformed jar URI stream");
+            }
+            URL innerUrl;
+            try
+            {
+                innerUrl = new URL(spec.substring(0, sep));
+            }
+            catch (MalformedURLException e)
+            {
+                throw new IOException("Blocked invalid nested jar URI stream", e);
+            }
+            String innerScheme = innerUrl.getProtocol() != null ? innerUrl.getProtocol().toLowerCase(Locale.ROOT) : "";
+            if (!ALLOWED_JAR_INNER_SCHEMES.contains(innerScheme))
+            {
+                throw new IOException("Blocked nested jar URI scheme '" + innerScheme
+                    + "' (enable " + ALLOW_REMOTE_URI_PROP + "=true only when remote resolution is explicitly required)");
+            }
+            if ("file".equals(innerScheme))
+            {
+                validateLocalFileHost(innerUrl);
+            }
+        }
+        else if ("file".equals(scheme))
+        {
+            validateLocalFileHost(targetUrl);
+        }
+    }
+
+    private static void validateLocalFileHost(URL fileUrl) throws IOException
+    {
+        String host = fileUrl.getHost();
+        if (host != null && !host.isEmpty() && !"localhost".equalsIgnoreCase(host))
+        {
+            throw new IOException("Blocked remote file URI host '" + host + "'");
+        }
     }
     
     
@@ -80,9 +145,10 @@ public class URIResolver
         }
         catch (MalformedURLException e)
         {
-            if (uri.getScheme().equals("urn"))
+            URI effectiveUri = uri != null ? uri : resolvedUri;
+            if (effectiveUri != null && "urn".equals(effectiveUri.getScheme()))
             {
-                String path = uri.getSchemeSpecificPart();
+                String path = effectiveUri.getSchemeSpecificPart();
                 //String fragment = uri.getFragment();
                 
                 // TODO use a resource file for local and dns for delegated
@@ -121,7 +187,7 @@ public class URIResolver
             }
             else
             {
-                throw new IOException("Unsupported URI scheme: " + uri.getScheme());
+                throw new IOException("Unsupported URI scheme: " + (effectiveUri != null ? effectiveUri.getScheme() : "null"));
             }
         }
         
